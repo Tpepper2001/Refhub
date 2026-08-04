@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Header } from './components/Header';
 import { InputArea } from './components/InputArea';
 import { ProgressBar } from './components/ProgressBar';
@@ -9,7 +9,7 @@ import { ExportSection } from './components/ExportSection';
 import { SettingsModal } from './components/SettingsModal';
 import { InstructionsModal } from './components/InstructionsModal';
 import { ResolvedReference, ReferenceStatus, Settings } from './types';
-import { BookOpen, Layers, CheckCircle2, Sparkles, RefreshCw } from 'lucide-react';
+import { Layers } from 'lucide-react';
 
 const SETTINGS_STORAGE_KEY = 'ref_index_settings_v1';
 
@@ -83,7 +83,7 @@ export default function App() {
       const parsedItems = parseData.items || [];
 
       if (parsedItems.length === 0) {
-        alert('No references could be extracted from the provided text. Please check your formatting.');
+        alert('No references could be extracted from the provided text. Please ensure you have pasted valid reference text.');
         setIsResolving(false);
         return;
       }
@@ -151,7 +151,7 @@ export default function App() {
       setProgress(prev => ({ ...prev, stage: 'done' }));
     } catch (err: any) {
       console.error('Resolve workflow error:', err);
-      alert(`Error during resolution: ${err.message || err}`);
+      alert(`Error during reference parsing or resolution: ${err.message || err}`);
     } finally {
       setIsResolving(false);
     }
@@ -241,7 +241,7 @@ export default function App() {
   });
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-slate-800 flex flex-col font-sans">
+    <div className="min-h-screen bg-white text-[#202124] flex flex-col font-sans">
       
       {/* Top Navigation */}
       <Header
@@ -253,7 +253,7 @@ export default function App() {
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         
-        {/* Input Area */}
+        {/* Input Area with Google-inspired style and clear instructions */}
         <InputArea
           onStartResolve={handleStartResolve}
           isResolving={isResolving}
@@ -301,7 +301,7 @@ export default function App() {
                 ))}
               </div>
             ) : (
-              <div className="p-12 text-center bg-white border border-[#E5E0D8] rounded-xl text-slate-500 font-serif-academic">
+              <div className="p-10 text-center bg-[#f8f9fa] border border-[#dadce0] rounded-2xl text-[#5f6368]">
                 No references match the active status filter or search query.
               </div>
             )}
@@ -318,40 +318,42 @@ export default function App() {
 
         {/* Empty State Banner if no references loaded yet */}
         {references.length === 0 && !isResolving && (
-          <div className="p-8 sm:p-12 border border-[#E5E0D8] bg-white/60 rounded-2xl text-center space-y-4 max-w-3xl mx-auto my-6 shadow-2xs">
-            <div className="w-12 h-12 rounded-2xl bg-amber-100/80 text-amber-900 border border-amber-200 flex items-center justify-center mx-auto shadow-2xs">
-              <Layers className="w-6 h-6 text-amber-800" />
+          <div className="p-8 sm:p-12 border border-[#dadce0] bg-[#f8f9fa] rounded-2xl text-center space-y-4 max-w-3xl mx-auto my-6">
+            <div className="w-12 h-12 rounded-2xl bg-white text-[#1a73e8] border border-[#dadce0] flex items-center justify-center mx-auto shadow-2xs">
+              <Layers className="w-6 h-6 text-[#1a73e8]" />
             </div>
             <div className="space-y-1.5">
-              <h3 className="font-serif-academic text-xl font-semibold text-slate-900">
-                Library Index Card Resolver
+              <h3 className="text-xl font-semibold text-[#202124]">
+                Reference Index Resolver
               </h3>
-              <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-                Paste an unformatted reference list above or click <strong>Load Sample References</strong> to try an immediate resolution with real academic papers.
+              <p className="text-xs sm:text-sm text-[#5f6368] max-w-lg mx-auto leading-relaxed">
+                Paste an unformatted reference list in the box above to resolve metadata and Open Access PDFs.
               </p>
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-2 text-[11px] font-mono-academic text-slate-500">
-              <span className="px-2.5 py-1 bg-[#FAF8F5] border border-[#E5E0D8] rounded-md">1. Parse References</span>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2 text-xs text-[#5f6368]">
+              <span className="px-3 py-1 bg-white border border-[#dadce0] rounded-lg">1. Parse References</span>
               <span>→</span>
-              <span className="px-2.5 py-1 bg-[#FAF8F5] border border-[#E5E0D8] rounded-md">2. CrossRef Metadata</span>
+              <span className="px-3 py-1 bg-white border border-[#dadce0] rounded-lg">2. CrossRef Metadata</span>
               <span>→</span>
-              <span className="px-2.5 py-1 bg-[#FAF8F5] border border-[#E5E0D8] rounded-md">3. Unpaywall OA PDFs</span>
+              <span className="px-3 py-1 bg-white border border-[#dadce0] rounded-lg">3. Unpaywall OA PDFs</span>
               <span>→</span>
-              <span className="px-2.5 py-1 bg-[#2C3E35] text-amber-200 rounded-md font-bold">4. Export ZIP & Drive</span>
+              <span className="px-3 py-1 bg-[#1a73e8] text-white rounded-lg font-medium">4. Export ZIP & Drive</span>
             </div>
           </div>
         )}
 
       </main>
 
-      {/* Footer */}
-      <footer className="border-t border-[#E5E0D8] bg-white py-6 text-center text-xs text-slate-500 mt-auto">
-        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div className="font-serif-academic font-medium text-slate-700">
-            Reference Index • Academic Reference Manager & Open Access Exporter
+      {/* Google-styled Footer */}
+      <footer className="bg-[#f2f2f2] border-t border-[#dadce0] py-4 px-6 text-sm text-[#70757a] mt-auto">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div>
+            RefIndex • Academic Reference Manager & Open Access Resolver
           </div>
-          <div className="font-mono-academic text-[11px] text-slate-400">
-            Powered by CrossRef API & Unpaywall API
+          <div className="flex gap-5 text-xs text-[#70757a]">
+            <span>Powered by CrossRef API</span>
+            <span>•</span>
+            <span>Unpaywall Open Access API</span>
           </div>
         </div>
       </footer>
