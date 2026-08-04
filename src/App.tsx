@@ -81,7 +81,7 @@ export default function App() {
           body: JSON.stringify({ rawText }),
         });
 
-        if (parseResp.ok) {
+        if (parseResp.ok && (parseResp.headers.get('content-type') || '').includes('application/json')) {
           const parseData = await parseResp.json();
           if (Array.isArray(parseData.items) && parseData.items.length > 0) {
             parsedItems = parseData.items;
@@ -142,7 +142,7 @@ export default function App() {
             }),
           });
 
-          if (singleResp.ok) {
+          if (singleResp.ok && (singleResp.headers.get('content-type') || '').includes('application/json')) {
             resolvedData = await singleResp.json();
           }
         } catch (err) {

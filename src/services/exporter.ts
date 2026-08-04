@@ -334,6 +334,22 @@ export async function downloadPdfBuffer(
     } catch (e) {
       // Ignore
     }
+
+    // 3. Public CORS proxy fallback (helpful for Vercel static deployments)
+    if (typeof window !== 'undefined') {
+      const corsProxies = [
+        `https://corsproxy.io/?${encodeURIComponent(candidate)}`,
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(candidate)}`,
+      ];
+      for (const proxy of corsProxies) {
+        try {
+          const buf = await tryFetch(proxy);
+          if (buf) return buf;
+        } catch (e) {
+          // Ignore
+        }
+      }
+    }
   }
 
   return null;
