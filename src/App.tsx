@@ -9,6 +9,8 @@ import { ExportSection } from './components/ExportSection';
 import { SettingsModal } from './components/SettingsModal';
 import { InstructionsModal } from './components/InstructionsModal';
 import { ResolvedReference, ReferenceStatus, Settings } from './types';
+import { parseRawReferences, ParsedItem } from './utils/parser';
+import { resolveSingleReference } from './services/resolver';
 import { Layers } from 'lucide-react';
 
 const SETTINGS_STORAGE_KEY = 'ref_index_settings_v1';
@@ -68,19 +70,30 @@ export default function App() {
     setProgress({ total: 0, current: 0, currentText: 'Parsing reference text...', stage: 'parsing' });
 
     try {
-      // Step 1: Call parse API endpoint
-      const parseResp = await fetch('/api/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rawText }),
-      });
+      let parsedItems: ParsedItem[] = [];
 
-      if (!parseResp.ok) {
-        throw new Error('Failed to parse references.');
+      // Try server endpoint first, fallback to client-side parser if endpoint fails (e.g. Vercel)
+      try {
+        const parseResp = await fetch('/api/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rawText }),
+        });
+
+        if (parseResp.ok) {
+          const parseData = await parseResp.json();
+          if (Array.isArray(parseData.items) && parseData.items.length > 0) {
+            parsedItems = parseData.items;
+          }
+        }
+      } catch (e) {
+        console.warn('Server parse API failed, falling back to client-side parser:', e);
       }
 
-      const parseData = await parseResp.json();
-      const parsedItems = parseData.items || [];
+      // Client-side parser fallback
+      if (parsedItems.length === 0) {
+        parsedItems = parseRawReferences(rawText);
+      }
 
       if (parsedItems.length === 0) {
         alert('No references could be extracted from the provided text. Please ensure you have pasted valid reference text.');
@@ -89,7 +102,7 @@ export default function App() {
       }
 
       // Initialize reference cards in resolving state
-      const initialRefs: ResolvedReference[] = parsedItems.map((item: any) => ({
+      const initialRefs: ResolvedReference[] = parsedItems.map((item: ParsedItem) => ({
         id: item.id,
         rawText: item.rawText,
         extractedDoi: item.extractedDoi || null,
@@ -114,38 +127,46 @@ export default function App() {
           stage: 'crossref',
         });
 
-        const singleResp = await fetch('/api/resolve/single', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: item.id,
-            rawText: item.rawText,
-            extractedDoi: item.extractedDoi,
-            userEmail: settings.email,
-          }),
-        });
+        let resolvedData: ResolvedReference | null = null;
 
-        if (singleResp.ok) {
-          const resolvedData: ResolvedReference = await singleResp.json();
-          setReferences(prev =>
-            prev.map(r => (r.id === item.id ? resolvedData : r))
+        try {
+          const singleResp = await fetch('/api/resolve/single', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: item.id,
+              rawText: item.rawText,
+              extractedDoi: item.extractedDoi,
+              userEmail: settings.email,
+            }),
+          });
+
+          if (singleResp.ok) {
+            resolvedData = await singleResp.json();
+          }
+        } catch (err) {
+          console.warn('Server single resolve API failed, using client-side resolver:', err);
+        }
+
+        // Fallback to client-side resolver if server API returned non-ok or threw (e.g. Vercel static)
+        if (!resolvedData) {
+          resolvedData = await resolveSingleReference(
+            item.id,
+            item.rawText,
+            item.extractedDoi,
+            settings.email
           );
-        } else {
+        }
+
+        if (resolvedData) {
+          const finalData = resolvedData;
           setReferences(prev =>
-            prev.map(r =>
-              r.id === item.id
-                ? {
-                    ...r,
-                    status: 'unresolved',
-                    statusMessage: 'API lookup failed.',
-                  }
-                : r
-            )
+            prev.map(r => (r.id === item.id ? finalData : r))
           );
         }
 
         // Slight rate-limit delay between sequential requests
-        await new Promise(resolve => setTimeout(resolve, 250));
+        await new Promise(resolve => setTimeout(resolve, 200));
       }
 
       setProgress(prev => ({ ...prev, stage: 'done' }));
@@ -166,27 +187,46 @@ export default function App() {
     );
 
     try {
-      const resp = await fetch('/api/resolve/single', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: ref.id,
-          rawText: ref.rawText,
-          extractedDoi: ref.extractedDoi || undefined,
-          userEmail: settings.email,
-        }),
-      });
+      let resolvedData: ResolvedReference | null = null;
+      try {
+        const resp = await fetch('/api/resolve/single', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: ref.id,
+            rawText: ref.rawText,
+            extractedDoi: ref.extractedDoi || undefined,
+            userEmail: settings.email,
+          }),
+        });
 
-      if (resp.ok) {
-        const resolvedData: ResolvedReference = await resp.json();
+        if (resp.ok) {
+          resolvedData = await resp.json();
+        }
+      } catch (e) {
+        // Fallback
+      }
+
+      if (!resolvedData) {
+        resolvedData = await resolveSingleReference(
+          ref.id,
+          ref.rawText,
+          ref.extractedDoi || undefined,
+          settings.email
+        );
+      }
+
+      if (resolvedData) {
+        const finalData = resolvedData;
         setReferences(prev =>
-          prev.map(r => (r.id === ref.id ? resolvedData : r))
+          prev.map(r => (r.id === ref.id ? finalData : r))
         );
       }
     } catch (err) {
       console.error('Re-resolve error:', err);
     }
   };
+
 
   // Selection handlers
   const handleToggleSelect = (id: string) => {

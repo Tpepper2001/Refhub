@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Cloud, CheckCircle2, AlertCircle, FileArchive, Settings } from 'lucide-react';
 import { ResolvedReference, Settings as SettingsType } from '../types';
+import { generateZipBlob } from '../services/exporter';
 
 interface ExportSectionProps {
   references: ResolvedReference[];
@@ -30,7 +31,7 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
 
   if (references.length === 0) return null;
 
-  // 1. Download ZIP directly from backend
+  // 1. Download ZIP directly from backend or fallback to client JSZip
   const handleDownloadZip = async () => {
     if (selectedReferences.length === 0) {
       setErrorMessage('Please select at least one reference to export.');
@@ -41,21 +42,29 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
     setErrorMessage(null);
 
     try {
-      const response = await fetch('/api/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          references: selectedReferences,
-          includePdfFolder: includePdfs,
-        }),
-      });
+      let blob: Blob | null = null;
 
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => null);
-        throw new Error(errJson?.error || `Export failed with status ${response.status}`);
+      try {
+        const response = await fetch('/api/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            references: selectedReferences,
+            includePdfFolder: includePdfs,
+          }),
+        });
+
+        if (response.ok) {
+          blob = await response.blob();
+        }
+      } catch (e) {
+        console.warn('Server export endpoint failed, using client-side zip generator:', e);
       }
 
-      const blob = await response.blob();
+      if (!blob) {
+        blob = await generateZipBlob(selectedReferences, includePdfs);
+      }
+
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -95,18 +104,28 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
     setDriveSuccessUrl(null);
 
     try {
-      // Step A: First fetch the ZIP blob from our Express backend
-      const response = await fetch('/api/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          references: selectedReferences,
-          includePdfFolder: includePdfs,
-        }),
-      });
+      // Step A: First fetch the ZIP blob from Express backend or client JSZip
+      let zipBlob: Blob | null = null;
+      try {
+        const response = await fetch('/api/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            references: selectedReferences,
+            includePdfFolder: includePdfs,
+          }),
+        });
 
-      if (!response.ok) throw new Error('Failed to generate export zip for Drive upload.');
-      const zipBlob = await response.blob();
+        if (response.ok) {
+          zipBlob = await response.blob();
+        }
+      } catch (e) {
+        console.warn('Server export endpoint failed, generating zip client-side for Drive:', e);
+      }
+
+      if (!zipBlob) {
+        zipBlob = await generateZipBlob(selectedReferences, includePdfs);
+      }
 
       // Step B: Use GIS token client to request drive.file access token directly in browser
       const client = window.google.accounts.oauth2.initTokenClient({

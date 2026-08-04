@@ -192,3 +192,69 @@ export async function streamZipArchive(
   res.send(zipBuffer);
 }
 
+/**
+ * Generates a ZIP file Blob directly in browser/client environment for Vercel / serverless deployments.
+ */
+export async function generateZipBlob(
+  references: ResolvedReference[],
+  includePdfs: boolean = true
+): Promise<Blob> {
+  const zip = new JSZip();
+
+  // 1. Add metadata.csv
+  const csvContent = buildCsv(references);
+  zip.file('metadata.csv', csvContent);
+
+  // 2. Add references.bib
+  const bibContent = buildBibtexBundle(references);
+  zip.file('references.bib', bibContent);
+
+  // 3. Add not-downloaded.txt
+  const notDownloadedContent = buildNotDownloadedReport(references);
+  zip.file('not-downloaded.txt', notDownloadedContent);
+
+  // 4. Download and add OA PDFs to pdfs/
+  if (includePdfs) {
+    const oaRefs = references.filter(ref => ref.status === 'oa_found' && ref.oaInfo?.pdfUrl);
+    const pdfFolder = zip.folder('pdfs');
+
+    for (let i = 0; i < oaRefs.length; i++) {
+      const ref = oaRefs[i];
+      const pdfUrl = ref.oaInfo?.pdfUrl;
+      if (!pdfUrl) continue;
+      const meta = ref.metadata;
+
+      const firstAuthor = meta?.authors?.[0]?.family ? sanitizeFilename(meta.authors[0].family) : 'Article';
+      const year = meta?.year ? meta.year : '202x';
+      const cleanTitleStr = meta?.title ? sanitizeFilename(meta.title) : 'paper';
+      
+      const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
+
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+        const pdfResp = await fetch(pdfUrl, {
+          headers: {
+            'Accept': 'application/pdf,application/octet-stream,*/*',
+          },
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (pdfResp.ok) {
+          const arrayBuffer = await pdfResp.arrayBuffer();
+          pdfFolder?.file(fileName, arrayBuffer);
+        } else {
+          console.warn(`PDF fetch non-ok for ${pdfUrl}: ${pdfResp.status}`);
+        }
+      } catch (err: any) {
+        console.error(`Error fetching PDF for ${pdfUrl}:`, err.message || err);
+      }
+    }
+  }
+
+  return await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+}
+
