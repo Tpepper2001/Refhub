@@ -1,0 +1,6 @@
+{
+  "name": "Reference Index",
+  "description": "Academic reference manager that parses raw reference lists, resolves DOIs via CrossRef, locates open-access PDFs via Unpaywall, and exports organized citation bundles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

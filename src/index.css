@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    background-color: #FAF8F5;
+    color: #1E293B;
+  }
+
+  .font-serif-academic {
+    font-family: 'Newsreader', Georgia, serif;
+  }
+
+  .font-mono-academic {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+  }
+}
+
+/* Custom Library Index Card Subtle Textures & Borders */
+.catalog-card {
+  background-color: #FFFFFF;
+  border: 1px solid #E5E0D8;
+  box-shadow: 0 2px 8px -2px rgba(30, 41, 59, 0.05), 0 1px 3px -1px rgba(30, 41, 59, 0.03);
+}
+
+.catalog-card:hover {
+  border-color: #CBD5E1;
+  box-shadow: 0 4px 12px -2px rgba(30, 41, 59, 0.08), 0 2px 4px -1px rgba(30, 41, 59, 0.04);
+}
+
+.catalog-header-stripe {
+  background: repeating-linear-gradient(
+    45deg,
+    #f3eee6,
+    #f3eee6 10px,
+    #f8f5ef 10px,
+    #f8f5ef 20px
+  );
+}
