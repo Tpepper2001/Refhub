@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Download, Cloud, CheckCircle2, AlertCircle, FileArchive, Settings } from 'lucide-react';
+import { Download, Cloud, CheckCircle2, AlertCircle, FileArchive, Settings, FileText } from 'lucide-react';
 import { ResolvedReference, Settings as SettingsType } from '../types';
-import { generateZipBlob } from '../services/exporter';
+import { generateZipBlob, generatePdfsOnlyZipBlob } from '../services/exporter';
 
 interface ExportSectionProps {
   references: ResolvedReference[];
@@ -22,14 +22,44 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
 }) => {
   const [includePdfs, setIncludePdfs] = useState(true);
   const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isExportingPdfsZip, setIsExportingPdfsZip] = useState(false);
   const [isUploadingDrive, setIsUploadingDrive] = useState(false);
   const [driveSuccessUrl, setDriveSuccessUrl] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const selectedReferences = references.filter(r => r.selected);
-  const oaCount = selectedReferences.filter(r => r.status === 'oa_found' && r.oaInfo?.pdfUrl).length;
+  const oaCount = selectedReferences.filter(r => (r.status === 'oa_found' || Boolean(r.oaInfo?.pdfUrl)) && r.oaInfo?.pdfUrl).length;
 
   if (references.length === 0) return null;
+
+  // Dedicated PDF-only ZIP download handler
+  const handleDownloadPdfsZip = async () => {
+    const oaRefs = selectedReferences.filter(r => (r.status === 'oa_found' || Boolean(r.oaInfo?.pdfUrl)) && r.oaInfo?.pdfUrl);
+    if (oaRefs.length === 0) {
+      setErrorMessage('No Open Access PDFs found in selected references to zip.');
+      return;
+    }
+
+    setIsExportingPdfsZip(true);
+    setErrorMessage(null);
+
+    try {
+      const blob = await generatePdfsOnlyZipBlob(selectedReferences);
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `all_open_access_pdfs_${Date.now()}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (err: any) {
+      console.error('PDF ZIP export error:', err);
+      setErrorMessage(err.message || 'Failed to generate PDF ZIP file.');
+    } finally {
+      setIsExportingPdfsZip(false);
+    }
+  };
 
   // 1. Download ZIP directly from backend or fallback to client JSZip
   const handleDownloadZip = async () => {
@@ -266,7 +296,31 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
         {/* Action Triggers */}
         <div className="flex flex-wrap items-center gap-3">
           
-          {/* Download Zip */}
+          {/* Download All PDFs ZIP */}
+          <button
+            onClick={handleDownloadPdfsZip}
+            disabled={isExportingPdfsZip || oaCount === 0}
+            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-all cursor-pointer shadow-md ${
+              isExportingPdfsZip || oaCount === 0
+                ? 'bg-emerald-950/60 text-emerald-700/60 border border-emerald-900/50 cursor-not-allowed'
+                : 'bg-emerald-600 hover:bg-emerald-500 text-white active:scale-[0.99] border border-emerald-400/30'
+            }`}
+            title="Create a zip archive containing ONLY the Open Access PDF files"
+          >
+            {isExportingPdfsZip ? (
+              <>
+                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                <span>Zipping {oaCount} PDFs...</span>
+              </>
+            ) : (
+              <>
+                <FileText className="w-4 h-4 text-emerald-200" />
+                <span>Download All PDFs ({oaCount}) ZIP</span>
+              </>
+            )}
+          </button>
+
+          {/* Download Full Bundle Zip */}
           <button
             onClick={handleDownloadZip}
             disabled={isExportingZip || selectedReferences.length === 0}
@@ -279,12 +333,12 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
             {isExportingZip ? (
               <>
                 <div className="w-4 h-4 border-2 border-slate-900/30 border-t-slate-900 rounded-full animate-spin" />
-                <span>Creating ZIP...</span>
+                <span>Creating Full Bundle...</span>
               </>
             ) : (
               <>
                 <Download className="w-4 h-4" />
-                <span>Download Export ZIP</span>
+                <span>Download Full Bundle ZIP</span>
               </>
             )}
           </button>

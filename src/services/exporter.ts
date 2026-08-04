@@ -350,3 +350,38 @@ export async function generateZipBlob(
   return await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
 }
 
+/**
+ * Generates a ZIP file Blob containing ONLY the downloaded Open Access PDFs.
+ */
+export async function generatePdfsOnlyZipBlob(
+  references: ResolvedReference[]
+): Promise<Blob> {
+  const zip = new JSZip();
+
+  const oaRefs = references.filter(
+    ref => (ref.status === 'oa_found' || Boolean(ref.oaInfo?.pdfUrl)) && ref.oaInfo?.pdfUrl
+  );
+
+  for (let i = 0; i < oaRefs.length; i++) {
+    const ref = oaRefs[i];
+    const pdfUrl = ref.oaInfo?.pdfUrl;
+    if (!pdfUrl) continue;
+    const meta = ref.metadata;
+
+    const firstAuthor = meta?.authors?.[0]?.family ? sanitizeFilename(meta.authors[0].family) : 'Article';
+    const year = meta?.year ? meta.year : '202x';
+    const cleanTitleStr = meta?.title ? sanitizeFilename(meta.title) : 'paper';
+    
+    const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
+
+    const arrayBuffer = await downloadPdfBuffer(pdfUrl);
+    if (arrayBuffer) {
+      zip.file(fileName, arrayBuffer);
+    } else {
+      console.warn(`Could not include PDF for ${fileName} (${pdfUrl})`);
+    }
+  }
+
+  return await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+}
+
