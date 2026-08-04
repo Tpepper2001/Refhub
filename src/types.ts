@@ -25,6 +25,7 @@ export interface UnpaywallInfo {
   landingUrl: string | null;
   hostType: 'publisher' | 'repository' | 'unknown' | null;
   license: string | null;
+  allPdfUrls?: string[];
 }
 
 export type ReferenceStatus = 'oa_found' | 'doi_resolved_no_pdf' | 'paywalled' | 'unresolved' | 'resolving' | 'error';

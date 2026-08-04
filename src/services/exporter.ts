@@ -133,7 +133,7 @@ export async function triggerPdfDownload(ref: ResolvedReference, index: number):
   const fileName = `${String(index + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
 
   try {
-    const arrayBuffer = await downloadPdfBuffer(pdfUrl);
+    const arrayBuffer = await downloadPdfBuffer(pdfUrl, undefined, ref.oaInfo?.allPdfUrls || []);
     if (arrayBuffer) {
       const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
       const blobUrl = URL.createObjectURL(blob);
@@ -215,14 +215,25 @@ export type ZipProgressCallback = (info: ZipProgressInfo) => void;
 
 /**
  * Downloads a PDF and returns ArrayBuffer if valid (%PDF header), or null if failed.
- * Supports streaming chunk progress reporting for real byte tracking.
+ * Supports streaming chunk progress reporting for real byte tracking across candidate mirrors.
  */
 export async function downloadPdfBuffer(
   pdfUrl: string,
-  onChunkProgress?: (downloadedBytes: number, totalBytes: number | null) => void
+  onChunkProgress?: (downloadedBytes: number, totalBytes: number | null) => void,
+  alternativeUrls: string[] = []
 ): Promise<ArrayBuffer | null> {
-  const url = normalizePdfUrl(pdfUrl);
-  if (!url) return null;
+  const primaryNormalized = normalizePdfUrl(pdfUrl);
+  const candidates: string[] = [];
+  if (primaryNormalized) candidates.push(primaryNormalized);
+
+  for (const alt of alternativeUrls) {
+    const norm = normalizePdfUrl(alt);
+    if (norm && !candidates.includes(norm)) {
+      candidates.push(norm);
+    }
+  }
+
+  if (candidates.length === 0) return null;
 
   const tryFetch = async (targetUrl: string): Promise<ArrayBuffer | null> => {
     try {
@@ -234,7 +245,7 @@ export async function downloadPdfBuffer(
         'Accept': 'application/pdf,application/octet-stream,*/*',
       };
       if (!isBrowser) {
-        headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+        headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
       }
 
       const resp = await fetch(targetUrl, {
@@ -303,20 +314,27 @@ export async function downloadPdfBuffer(
     return null;
   };
 
-  // 1. If in browser environment, try server proxy endpoint FIRST to avoid browser CORS restrictions
-  if (typeof window !== 'undefined') {
+  // Try candidate URLs sequentially
+  for (const candidate of candidates) {
+    // 1. Try server proxy endpoint first to bypass CORS
+    if (typeof window !== 'undefined') {
+      try {
+        const proxyUrl = `/api/proxy-pdf?url=${encodeURIComponent(candidate)}`;
+        const buf = await tryFetch(proxyUrl);
+        if (buf) return buf;
+      } catch (e) {
+        // Ignore
+      }
+    }
+
+    // 2. Direct fetch fallback
     try {
-      const proxyUrl = `/api/proxy-pdf?url=${encodeURIComponent(url)}`;
-      const buf = await tryFetch(proxyUrl);
+      const buf = await tryFetch(candidate);
       if (buf) return buf;
     } catch (e) {
       // Ignore
     }
   }
-
-  // 2. Direct fetch (works on server side Node, or direct browser fetch if CORS permits)
-  const buf = await tryFetch(url);
-  if (buf) return buf;
 
   return null;
 }
@@ -428,18 +446,22 @@ export async function generateZipBlob(
         });
       }
 
-      const arrayBuffer = await downloadPdfBuffer(pdfUrl, (downloadedBytes, totalBytes) => {
-        if (onProgress) {
-          onProgress({
-            current: i + 1,
-            total: oaRefs.length,
-            title,
-            downloadedBytes,
-            totalBytes,
-            status: 'fetching',
-          });
-        }
-      });
+      const arrayBuffer = await downloadPdfBuffer(
+        pdfUrl,
+        (downloadedBytes, totalBytes) => {
+          if (onProgress) {
+            onProgress({
+              current: i + 1,
+              total: oaRefs.length,
+              title,
+              downloadedBytes,
+              totalBytes,
+              status: 'fetching',
+            });
+          }
+        },
+        ref.oaInfo?.allPdfUrls || []
+      );
 
       if (arrayBuffer) {
         pdfFolder?.file(fileName, arrayBuffer);
@@ -520,18 +542,22 @@ export async function generatePdfsOnlyZipBlob(
       });
     }
 
-    const arrayBuffer = await downloadPdfBuffer(pdfUrl, (downloadedBytes, totalBytes) => {
-      if (onProgress) {
-        onProgress({
-          current: i + 1,
-          total: oaRefs.length,
-          title,
-          downloadedBytes,
-          totalBytes,
-          status: 'fetching',
-        });
-      }
-    });
+    const arrayBuffer = await downloadPdfBuffer(
+      pdfUrl,
+      (downloadedBytes, totalBytes) => {
+        if (onProgress) {
+          onProgress({
+            current: i + 1,
+            total: oaRefs.length,
+            title,
+            downloadedBytes,
+            totalBytes,
+            status: 'fetching',
+          });
+        }
+      },
+      ref.oaInfo?.allPdfUrls || []
+    );
 
     if (arrayBuffer) {
       zip.file(fileName, arrayBuffer);

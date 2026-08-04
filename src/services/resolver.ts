@@ -126,6 +126,8 @@ export async function lookupUnpaywall(
   let hostType: UnpaywallInfo['hostType'] = null;
   let license: string | null = null;
 
+  const candidateUrls: string[] = [];
+
   try {
     const response = await fetch(url, {
       headers: {
@@ -143,17 +145,19 @@ export async function lookupUnpaywall(
         landingUrl = data.best_oa_location.url_for_landing_page || data.best_oa_location.url || landingUrl;
         hostType = data.best_oa_location.host_type || null;
         license = data.best_oa_location.license || null;
+        if (data.best_oa_location.url_for_pdf) {
+          candidateUrls.push(data.best_oa_location.url_for_pdf);
+        }
       }
 
-      // Fallback search through oa_locations if pdfUrl is still null
-      if (!pdfUrl && Array.isArray(data.oa_locations)) {
+      if (Array.isArray(data.oa_locations)) {
         for (const loc of data.oa_locations) {
           if (loc.url_for_pdf) {
-            pdfUrl = loc.url_for_pdf;
+            if (!pdfUrl) pdfUrl = loc.url_for_pdf;
             if (!landingUrl) landingUrl = loc.url_for_landing_page || loc.url;
             if (!hostType) hostType = loc.host_type;
             if (!license) license = loc.license;
-            break;
+            candidateUrls.push(loc.url_for_pdf);
           }
         }
       }
@@ -165,29 +169,37 @@ export async function lookupUnpaywall(
   // Fallback 1: Direct arXiv DOI pattern (e.g., 10.48550/arXiv.1706.03762 or 1706.03762)
   const arxivMatch = cleanDoi.match(/(?:10\.48550\/arxiv\.|arxiv\.)(\d{4}\.\d{4,5})/i);
   if (arxivMatch) {
-    pdfUrl = `https://arxiv.org/pdf/${arxivMatch[1]}.pdf`;
+    const arxivId = arxivMatch[1];
+    const exportArxivUrl = `https://export.arxiv.org/pdf/${arxivId}.pdf`;
+    const stdArxivUrl = `https://arxiv.org/pdf/${arxivId}.pdf`;
+    
+    if (!pdfUrl) pdfUrl = exportArxivUrl;
+    candidateUrls.unshift(exportArxivUrl, stdArxivUrl);
     isOA = true;
     oaStatus = 'green';
     hostType = 'repository';
-  } else if (!pdfUrl && cleanDoi.startsWith('10.1101/')) { // bioRxiv / medRxiv
-    pdfUrl = `https://www.biorxiv.org/content/${cleanDoi}.full.pdf`;
+  } else if (cleanDoi.startsWith('10.1101/')) { // bioRxiv / medRxiv
+    const biorxivUrl = `https://www.biorxiv.org/content/${cleanDoi}.full.pdf`;
+    if (!pdfUrl) pdfUrl = biorxivUrl;
+    candidateUrls.push(biorxivUrl);
     isOA = true;
     oaStatus = 'green';
     hostType = 'repository';
   }
 
-  // Fallback 2: Semantic Scholar OpenAccess API if pdfUrl is still missing
-  if (!pdfUrl && cleanDoi) {
+  // Fallback 2: Semantic Scholar OpenAccess API
+  if (cleanDoi) {
     try {
       const s2Url = `https://api.semanticscholar.org/graph/v1/paper/DOI:${encodeURIComponent(cleanDoi)}?fields=openAccessPdf,url`;
       const s2Resp = await fetch(s2Url, { headers: { 'Accept': 'application/json' } });
       if (s2Resp.ok) {
         const s2Data = await s2Resp.json();
         if (s2Data.openAccessPdf?.url) {
-          pdfUrl = s2Data.openAccessPdf.url;
+          if (!pdfUrl) pdfUrl = s2Data.openAccessPdf.url;
+          candidateUrls.push(s2Data.openAccessPdf.url);
           isOA = true;
-          oaStatus = 'gold';
-          hostType = 'repository';
+          if (oaStatus === 'closed') oaStatus = 'gold';
+          if (!hostType) hostType = 'repository';
         }
       }
     } catch (e) {
@@ -195,26 +207,46 @@ export async function lookupUnpaywall(
     }
   }
 
-  // Normalize PDF URL (arXiv abs->pdf, http->https)
-  if (pdfUrl) {
-    if (pdfUrl.startsWith('http://')) {
-      pdfUrl = 'https://' + pdfUrl.slice(7);
+  // Fallback 3: PMC pattern match
+  const pmcMatch = cleanDoi.match(/PMC\d+/i);
+  if (pmcMatch) {
+    const pmcId = pmcMatch[0].toUpperCase();
+    const europePmcUrl = `https://europepmc.org/backend/ptpmcrender.fcgi?accid=${pmcId}&blobtype=pdf`;
+    candidateUrls.unshift(europePmcUrl);
+    if (!pdfUrl) pdfUrl = europePmcUrl;
+  }
+
+  // Include landing URL as fallback for HTML citation_pdf_url parsing
+  if (landingUrl && !candidateUrls.includes(landingUrl)) {
+    candidateUrls.push(landingUrl);
+  }
+
+  // Normalize PDF URLs (http -> https) & deduplicate
+  const uniqueCandidateUrls: string[] = [];
+  for (let u of candidateUrls) {
+    if (!u) continue;
+    if (u.startsWith('http://')) u = 'https://' + u.slice(7);
+    if (u.includes('arxiv.org/abs/')) {
+      u = u.replace('arxiv.org/abs/', 'arxiv.org/pdf/');
+      if (!u.endsWith('.pdf')) u += '.pdf';
     }
-    if (pdfUrl.includes('arxiv.org/abs/')) {
-      pdfUrl = pdfUrl.replace('arxiv.org/abs/', 'arxiv.org/pdf/');
-      if (!pdfUrl.endsWith('.pdf')) pdfUrl += '.pdf';
-    } else if (pdfUrl.includes('arxiv.org/pdf/') && !pdfUrl.endsWith('.pdf')) {
-      pdfUrl += '.pdf';
+    if (!uniqueCandidateUrls.includes(u)) {
+      uniqueCandidateUrls.push(u);
     }
   }
 
+  if (pdfUrl && pdfUrl.startsWith('http://')) {
+    pdfUrl = 'https://' + pdfUrl.slice(7);
+  }
+
   return {
-    isOA: isOA || Boolean(pdfUrl),
-    oaStatus: pdfUrl ? oaStatus : 'closed',
-    pdfUrl,
+    isOA: isOA || Boolean(pdfUrl) || uniqueCandidateUrls.length > 0,
+    oaStatus: (pdfUrl || uniqueCandidateUrls.length > 0) ? oaStatus : 'closed',
+    pdfUrl: pdfUrl || uniqueCandidateUrls[0] || null,
     landingUrl: landingUrl || `https://doi.org/${cleanDoi}`,
     hostType,
     license,
+    allPdfUrls: uniqueCandidateUrls,
   };
 }
 
