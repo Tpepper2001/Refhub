@@ -72,6 +72,51 @@ async function startServer() {
     }
   });
 
+  // 4. Proxy PDF download endpoint (bypasses browser CORS for client-side JSZip)
+  app.get('/api/proxy-pdf', async (req: Request, res: Response) => {
+    const url = req.query.url as string;
+    if (!url) return res.status(400).send('URL query parameter is required.');
+
+    try {
+      let targetUrl = url.trim();
+      if (targetUrl.startsWith('http://')) {
+        targetUrl = 'https://' + targetUrl.slice(7);
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+      const pdfResp = await fetch(targetUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept': 'application/pdf,application/octet-stream,*/*',
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (!pdfResp.ok) {
+        return res.status(pdfResp.status).send(`Failed to fetch PDF from upstream (HTTP ${pdfResp.status})`);
+      }
+
+      const arrayBuffer = await pdfResp.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+
+      // Verify PDF magic bytes (%PDF)
+      if (buffer.length > 4 && buffer.toString('utf8', 0, 4) === '%PDF') {
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Length', buffer.length.toString());
+        return res.send(buffer);
+      } else {
+        return res.status(422).send('URL did not return a valid PDF binary file.');
+      }
+    } catch (err: any) {
+      console.error('Proxy PDF error:', err);
+      return res.status(500).send(err.message || 'Failed to proxy PDF.');
+    }
+  });
+
   // Vite development middleware vs production static files
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

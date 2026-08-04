@@ -119,6 +119,13 @@ export async function lookupUnpaywall(
   const cleanDoi = doi.trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
   const url = `https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=${encodeURIComponent(email)}`;
 
+  let isOA = false;
+  let oaStatus: UnpaywallInfo['oaStatus'] = 'closed';
+  let pdfUrl: string | null = null;
+  let landingUrl: string | null = `https://doi.org/${cleanDoi}`;
+  let hostType: UnpaywallInfo['hostType'] = null;
+  let license: string | null = null;
+
   try {
     const response = await fetch(url, {
       headers: {
@@ -126,65 +133,89 @@ export async function lookupUnpaywall(
       }
     });
 
-    if (!response.ok) {
-      return {
-        isOA: false,
-        oaStatus: 'closed',
-        pdfUrl: null,
-        landingUrl: `https://doi.org/${cleanDoi}`,
-        hostType: null,
-        license: null,
-      };
-    }
+    if (response.ok) {
+      const data = await response.json();
+      isOA = Boolean(data.is_oa);
+      oaStatus = (data.oa_status || (isOA ? 'gold' : 'closed')) as UnpaywallInfo['oaStatus'];
 
-    const data = await response.json();
-    const isOA = Boolean(data.is_oa);
-    const oaStatus = (data.oa_status || (isOA ? 'gold' : 'closed')) as UnpaywallInfo['oaStatus'];
+      if (data.best_oa_location) {
+        pdfUrl = data.best_oa_location.url_for_pdf || null;
+        landingUrl = data.best_oa_location.url_for_landing_page || data.best_oa_location.url || landingUrl;
+        hostType = data.best_oa_location.host_type || null;
+        license = data.best_oa_location.license || null;
+      }
 
-    let pdfUrl: string | null = null;
-    let landingUrl: string | null = null;
-    let hostType: UnpaywallInfo['hostType'] = null;
-    let license: string | null = null;
-
-    if (data.best_oa_location) {
-      pdfUrl = data.best_oa_location.url_for_pdf || null;
-      landingUrl = data.best_oa_location.url_for_landing_page || data.best_oa_location.url || null;
-      hostType = data.best_oa_location.host_type || null;
-      license = data.best_oa_location.license || null;
-    }
-
-    // Fallback search through oa_locations if pdfUrl is still null
-    if (!pdfUrl && Array.isArray(data.oa_locations)) {
-      for (const loc of data.oa_locations) {
-        if (loc.url_for_pdf) {
-          pdfUrl = loc.url_for_pdf;
-          if (!landingUrl) landingUrl = loc.url_for_landing_page || loc.url;
-          if (!hostType) hostType = loc.host_type;
-          if (!license) license = loc.license;
-          break;
+      // Fallback search through oa_locations if pdfUrl is still null
+      if (!pdfUrl && Array.isArray(data.oa_locations)) {
+        for (const loc of data.oa_locations) {
+          if (loc.url_for_pdf) {
+            pdfUrl = loc.url_for_pdf;
+            if (!landingUrl) landingUrl = loc.url_for_landing_page || loc.url;
+            if (!hostType) hostType = loc.host_type;
+            if (!license) license = loc.license;
+            break;
+          }
         }
       }
     }
-
-    return {
-      isOA,
-      oaStatus,
-      pdfUrl,
-      landingUrl: landingUrl || `https://doi.org/${cleanDoi}`,
-      hostType,
-      license,
-    };
   } catch (err) {
     console.error('Unpaywall Lookup Error:', err);
-    return {
-      isOA: false,
-      oaStatus: 'closed',
-      pdfUrl: null,
-      landingUrl: `https://doi.org/${doi}`,
-      hostType: null,
-      license: null,
-    };
   }
+
+  // Fallback 1: Direct arXiv DOI pattern (e.g., 10.48550/arXiv.1706.03762 or 1706.03762)
+  const arxivMatch = cleanDoi.match(/(?:10\.48550\/arxiv\.|arxiv\.)(\d{4}\.\d{4,5})/i);
+  if (arxivMatch) {
+    pdfUrl = `https://arxiv.org/pdf/${arxivMatch[1]}.pdf`;
+    isOA = true;
+    oaStatus = 'green';
+    hostType = 'repository';
+  } else if (!pdfUrl && cleanDoi.startsWith('10.1101/')) { // bioRxiv / medRxiv
+    pdfUrl = `https://www.biorxiv.org/content/${cleanDoi}.full.pdf`;
+    isOA = true;
+    oaStatus = 'green';
+    hostType = 'repository';
+  }
+
+  // Fallback 2: Semantic Scholar OpenAccess API if pdfUrl is still missing
+  if (!pdfUrl && cleanDoi) {
+    try {
+      const s2Url = `https://api.semanticscholar.org/graph/v1/paper/DOI:${encodeURIComponent(cleanDoi)}?fields=openAccessPdf,url`;
+      const s2Resp = await fetch(s2Url, { headers: { 'Accept': 'application/json' } });
+      if (s2Resp.ok) {
+        const s2Data = await s2Resp.json();
+        if (s2Data.openAccessPdf?.url) {
+          pdfUrl = s2Data.openAccessPdf.url;
+          isOA = true;
+          oaStatus = 'gold';
+          hostType = 'repository';
+        }
+      }
+    } catch (e) {
+      // Ignore S2 error
+    }
+  }
+
+  // Normalize PDF URL (arXiv abs->pdf, http->https)
+  if (pdfUrl) {
+    if (pdfUrl.startsWith('http://')) {
+      pdfUrl = 'https://' + pdfUrl.slice(7);
+    }
+    if (pdfUrl.includes('arxiv.org/abs/')) {
+      pdfUrl = pdfUrl.replace('arxiv.org/abs/', 'arxiv.org/pdf/');
+      if (!pdfUrl.endsWith('.pdf')) pdfUrl += '.pdf';
+    } else if (pdfUrl.includes('arxiv.org/pdf/') && !pdfUrl.endsWith('.pdf')) {
+      pdfUrl += '.pdf';
+    }
+  }
+
+  return {
+    isOA: isOA || Boolean(pdfUrl),
+    oaStatus: pdfUrl ? oaStatus : 'closed',
+    pdfUrl,
+    landingUrl: landingUrl || `https://doi.org/${cleanDoi}`,
+    hostType,
+    license,
+  };
 }
 
 /**

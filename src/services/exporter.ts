@@ -120,6 +120,87 @@ export function buildNotDownloadedReport(references: ResolvedReference[]): strin
 }
 
 /**
+ * Normalizes PDF URLs for direct download (e.g. arXiv, PMC, bioRxiv).
+ */
+export function normalizePdfUrl(url: string): string {
+  if (!url) return '';
+  let cleaned = url.trim();
+
+  if (cleaned.startsWith('http://')) {
+    cleaned = 'https://' + cleaned.slice(7);
+  }
+
+  if (cleaned.includes('arxiv.org/abs/')) {
+    cleaned = cleaned.replace('arxiv.org/abs/', 'arxiv.org/pdf/');
+    if (!cleaned.endsWith('.pdf')) {
+      cleaned += '.pdf';
+    }
+  } else if (cleaned.includes('arxiv.org/pdf/') && !cleaned.endsWith('.pdf')) {
+    cleaned += '.pdf';
+  }
+
+  if (cleaned.includes('ncbi.nlm.nih.gov/pmc/articles/') && !cleaned.endsWith('/pdf/') && !cleaned.endsWith('.pdf')) {
+    cleaned = cleaned.replace(/\/$/, '') + '/pdf/';
+  }
+
+  return cleaned;
+}
+
+/**
+ * Downloads a PDF and returns ArrayBuffer if valid (%PDF header), or null if failed.
+ */
+export async function downloadPdfBuffer(pdfUrl: string): Promise<ArrayBuffer | null> {
+  const url = normalizePdfUrl(pdfUrl);
+  if (!url) return null;
+
+  const tryFetch = async (targetUrl: string): Promise<ArrayBuffer | null> => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+      const resp = await fetch(targetUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept': 'application/pdf,application/octet-stream,*/*',
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (resp.ok) {
+        const ab = await resp.arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        // Verify PDF magic bytes: %PDF (0x25, 0x50, 0x44, 0x46)
+        if (bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+          return ab;
+        }
+      }
+    } catch (e) {
+      // Ignore
+    }
+    return null;
+  };
+
+  // 1. Direct fetch
+  let buf = await tryFetch(url);
+  if (buf) return buf;
+
+  // 2. If in browser environment and direct fetch failed (e.g. CORS), try server proxy endpoint
+  if (typeof window !== 'undefined') {
+    try {
+      const proxyUrl = `/api/proxy-pdf?url=${encodeURIComponent(url)}`;
+      buf = await tryFetch(proxyUrl);
+      if (buf) return buf;
+    } catch (e) {
+      // Ignore
+    }
+  }
+
+  return null;
+}
+
+/**
  * Generates and streams the ZIP file to Express res using JSZip.
  */
 export async function streamZipArchive(
@@ -143,7 +224,7 @@ export async function streamZipArchive(
 
   // 4. Download and add OA PDFs to pdfs/
   if (includePdfs) {
-    const oaRefs = references.filter(ref => ref.status === 'oa_found' && ref.oaInfo?.pdfUrl);
+    const oaRefs = references.filter(ref => (ref.status === 'oa_found' || Boolean(ref.oaInfo?.pdfUrl)) && ref.oaInfo?.pdfUrl);
     const pdfFolder = zip.folder('pdfs');
 
     for (let i = 0; i < oaRefs.length; i++) {
@@ -158,29 +239,12 @@ export async function streamZipArchive(
       
       const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
 
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout per PDF
-
-        const pdfResp = await fetch(pdfUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept': 'application/pdf,application/octet-stream,*/*',
-          },
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-
-        if (pdfResp.ok) {
-          const arrayBuffer = await pdfResp.arrayBuffer();
-          const buffer = Buffer.from(arrayBuffer);
-          pdfFolder?.file(fileName, buffer);
-        } else {
-          console.warn(`PDF fetch non-ok for ${pdfUrl}: ${pdfResp.status}`);
-        }
-      } catch (err: any) {
-        console.error(`Error fetching PDF for ${pdfUrl}:`, err.message || err);
+      const arrayBuffer = await downloadPdfBuffer(pdfUrl);
+      if (arrayBuffer) {
+        const buffer = Buffer.from(arrayBuffer);
+        pdfFolder?.file(fileName, buffer);
+      } else {
+        console.warn(`Could not download valid PDF for: ${pdfUrl}`);
       }
     }
   }
@@ -215,7 +279,7 @@ export async function generateZipBlob(
 
   // 4. Download and add OA PDFs to pdfs/
   if (includePdfs) {
-    const oaRefs = references.filter(ref => ref.status === 'oa_found' && ref.oaInfo?.pdfUrl);
+    const oaRefs = references.filter(ref => (ref.status === 'oa_found' || Boolean(ref.oaInfo?.pdfUrl)) && ref.oaInfo?.pdfUrl);
     const pdfFolder = zip.folder('pdfs');
 
     for (let i = 0; i < oaRefs.length; i++) {
@@ -230,27 +294,11 @@ export async function generateZipBlob(
       
       const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
 
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-        const pdfResp = await fetch(pdfUrl, {
-          headers: {
-            'Accept': 'application/pdf,application/octet-stream,*/*',
-          },
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-
-        if (pdfResp.ok) {
-          const arrayBuffer = await pdfResp.arrayBuffer();
-          pdfFolder?.file(fileName, arrayBuffer);
-        } else {
-          console.warn(`PDF fetch non-ok for ${pdfUrl}: ${pdfResp.status}`);
-        }
-      } catch (err: any) {
-        console.error(`Error fetching PDF for ${pdfUrl}:`, err.message || err);
+      const arrayBuffer = await downloadPdfBuffer(pdfUrl);
+      if (arrayBuffer) {
+        pdfFolder?.file(fileName, arrayBuffer);
+      } else {
+        console.warn(`Client could not download valid PDF for: ${pdfUrl}`);
       }
     }
   }
