@@ -320,7 +320,8 @@ export async function streamZipArchive(
  */
 export async function generateZipBlob(
   references: ResolvedReference[],
-  includePdfs: boolean = true
+  includePdfs: boolean = true,
+  onProgress?: (current: number, total: number, title: string) => void
 ): Promise<Blob> {
   const zip = new JSZip();
 
@@ -353,6 +354,10 @@ export async function generateZipBlob(
       
       const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
 
+      if (onProgress) {
+        onProgress(i + 1, oaRefs.length, meta?.title || ref.rawText);
+      }
+
       const arrayBuffer = await downloadPdfBuffer(pdfUrl);
       if (arrayBuffer) {
         pdfFolder?.file(fileName, arrayBuffer);
@@ -369,7 +374,8 @@ export async function generateZipBlob(
  * Generates a ZIP file Blob containing ONLY the downloaded Open Access PDFs.
  */
 export async function generatePdfsOnlyZipBlob(
-  references: ResolvedReference[]
+  references: ResolvedReference[],
+  onProgress?: (current: number, total: number, title: string) => void
 ): Promise<Blob> {
   const zip = new JSZip();
 
@@ -388,6 +394,10 @@ export async function generatePdfsOnlyZipBlob(
     const cleanTitleStr = meta?.title ? sanitizeFilename(meta.title) : 'paper';
     
     const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
+
+    if (onProgress) {
+      onProgress(i + 1, oaRefs.length, meta?.title || ref.rawText);
+    }
 
     const arrayBuffer = await downloadPdfBuffer(pdfUrl);
     if (arrayBuffer) {

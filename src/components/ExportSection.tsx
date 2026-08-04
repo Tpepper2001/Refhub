@@ -26,6 +26,11 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
   const [isUploadingDrive, setIsUploadingDrive] = useState(false);
   const [driveSuccessUrl, setDriveSuccessUrl] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [zipProgress, setZipProgress] = useState<{
+    current: number;
+    total: number;
+    currentTitle: string;
+  } | null>(null);
 
   const selectedReferences = references.filter(r => r.selected);
   const oaCount = selectedReferences.filter(r => (r.status === 'oa_found' || Boolean(r.oaInfo?.pdfUrl)) && r.oaInfo?.pdfUrl).length;
@@ -41,10 +46,16 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
     }
 
     setIsExportingPdfsZip(true);
+    setZipProgress({ current: 0, total: oaRefs.length, currentTitle: 'Initializing PDF downloads...' });
     setErrorMessage(null);
 
     try {
-      const blob = await generatePdfsOnlyZipBlob(selectedReferences);
+      const blob = await generatePdfsOnlyZipBlob(selectedReferences, (current, total, title) => {
+        setZipProgress({ current, total, currentTitle: title });
+      });
+
+      setZipProgress({ current: oaRefs.length, total: oaRefs.length, currentTitle: 'Compressing into ZIP file...' });
+
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -58,6 +69,7 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
       setErrorMessage(err.message || 'Failed to generate PDF ZIP file.');
     } finally {
       setIsExportingPdfsZip(false);
+      setZipProgress(null);
     }
   };
 
@@ -70,6 +82,11 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
 
     setIsExportingZip(true);
     setErrorMessage(null);
+
+    const oaRefs = selectedReferences.filter(r => (r.status === 'oa_found' || Boolean(r.oaInfo?.pdfUrl)) && r.oaInfo?.pdfUrl);
+    if (includePdfs && oaRefs.length > 0) {
+      setZipProgress({ current: 0, total: oaRefs.length, currentTitle: 'Preparing bundle export...' });
+    }
 
     try {
       let blob: Blob | null = null;
@@ -92,7 +109,9 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
       }
 
       if (!blob) {
-        blob = await generateZipBlob(selectedReferences, includePdfs);
+        blob = await generateZipBlob(selectedReferences, includePdfs, (current, total, title) => {
+          setZipProgress({ current, total, currentTitle: title });
+        });
       }
 
       const url = window.URL.createObjectURL(blob);
@@ -108,6 +127,7 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
       setErrorMessage(err.message || 'Failed to generate export zip.');
     } finally {
       setIsExportingZip(false);
+      setZipProgress(null);
     }
   };
 
@@ -278,6 +298,40 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
               <span>View Bundle in Google Drive</span>
               <Cloud className="w-3.5 h-3.5" />
             </a>
+          </div>
+        </div>
+      )}
+
+      {/* Real-time PDF Download & Zipping Progress Bar */}
+      {zipProgress && (
+        <div className="p-3.5 bg-emerald-950/90 border border-emerald-500/50 rounded-xl text-emerald-100 text-xs space-y-2 shadow-lg transition-all animate-fadeIn">
+          <div className="flex items-center justify-between font-semibold gap-2">
+            <span className="flex items-center gap-2 truncate">
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+              </span>
+              <span className="truncate font-medium text-emerald-100">
+                {zipProgress.current > 0 ? `Zipping PDF ${zipProgress.current} of ${zipProgress.total}: ${zipProgress.currentTitle}` : zipProgress.currentTitle}
+              </span>
+            </span>
+            <span className="font-mono text-xs font-bold text-emerald-300 shrink-0">
+              {zipProgress.total > 0 ? `${Math.round((zipProgress.current / zipProgress.total) * 100)}%` : '0%'}
+            </span>
+          </div>
+
+          <div className="w-full bg-emerald-900/80 rounded-full h-2.5 overflow-hidden border border-emerald-700/60 p-0.5">
+            <div
+              className="bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-300 h-1.5 rounded-full transition-all duration-300 ease-out shadow-xs"
+              style={{
+                width: zipProgress.total > 0 ? `${Math.min(100, Math.max(4, (zipProgress.current / zipProgress.total) * 100))}%` : '4%',
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-emerald-300/80 font-mono">
+            <span>Downloading PDFs sequentially one-by-one</span>
+            <span>{zipProgress.current} / {zipProgress.total} PDFs</span>
           </div>
         </div>
       )}
