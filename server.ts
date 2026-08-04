@@ -103,8 +103,9 @@ async function startServer() {
       const arrayBuffer = await pdfResp.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
 
-      // Verify PDF magic bytes (%PDF)
-      if (buffer.length > 4 && buffer.toString('utf8', 0, 4) === '%PDF') {
+      // Search for %PDF in first 2048 bytes
+      const searchSub = buffer.subarray(0, Math.min(buffer.length, 2048));
+      if (searchSub.includes('%PDF')) {
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Length', buffer.length.toString());
         return res.send(buffer);

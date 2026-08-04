@@ -200,13 +200,18 @@ export async function downloadPdfBuffer(pdfUrl: string): Promise<ArrayBuffer | n
   const tryFetch = async (targetUrl: string): Promise<ArrayBuffer | null> => {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+      const isBrowser = typeof window !== 'undefined';
+      const headers: Record<string, string> = {
+        'Accept': 'application/pdf,application/octet-stream,*/*',
+      };
+      if (!isBrowser) {
+        headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+      }
 
       const resp = await fetch(targetUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'application/pdf,application/octet-stream,*/*',
-        },
+        headers,
         redirect: 'follow',
         signal: controller.signal,
       });
@@ -215,8 +220,18 @@ export async function downloadPdfBuffer(pdfUrl: string): Promise<ArrayBuffer | n
       if (resp.ok) {
         const ab = await resp.arrayBuffer();
         const bytes = new Uint8Array(ab);
-        // Verify PDF magic bytes: %PDF (0x25, 0x50, 0x44, 0x46)
-        if (bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+        
+        // Search for %PDF magic bytes (0x25, 0x50, 0x44, 0x46) in first 2048 bytes
+        let isPdf = false;
+        const searchLen = Math.min(bytes.length, 2048);
+        for (let i = 0; i < searchLen - 4; i++) {
+          if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46) {
+            isPdf = true;
+            break;
+          }
+        }
+
+        if (isPdf) {
           return ab;
         }
       }
@@ -226,20 +241,20 @@ export async function downloadPdfBuffer(pdfUrl: string): Promise<ArrayBuffer | n
     return null;
   };
 
-  // 1. Direct fetch
-  let buf = await tryFetch(url);
-  if (buf) return buf;
-
-  // 2. If in browser environment and direct fetch failed (e.g. CORS), try server proxy endpoint
+  // 1. If in browser environment, try server proxy endpoint FIRST to avoid browser CORS restrictions
   if (typeof window !== 'undefined') {
     try {
       const proxyUrl = `/api/proxy-pdf?url=${encodeURIComponent(url)}`;
-      buf = await tryFetch(proxyUrl);
+      const buf = await tryFetch(proxyUrl);
       if (buf) return buf;
     } catch (e) {
       // Ignore
     }
   }
+
+  // 2. Direct fetch (works on server side Node, or direct browser fetch if CORS permits)
+  const buf = await tryFetch(url);
+  if (buf) return buf;
 
   return null;
 }
