@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { 
   CheckCircle2, AlertTriangle, Lock, HelpCircle, 
-  ExternalLink, FileText, Code, Copy, Check, 
+  ExternalLink, FileText, Code, Copy, Check, Download,
   RotateCw, Building2, User
 } from 'lucide-react';
 import { ResolvedReference } from '../types';
+import { triggerPdfDownload } from '../services/exporter';
 
 interface ReferenceCardProps {
   reference: ResolvedReference;
@@ -172,18 +173,28 @@ export const ReferenceCard: React.FC<ReferenceCardProps> = ({
           
           <div className="flex flex-wrap items-center gap-2">
             
-            {/* Direct PDF Link if available */}
+            {/* Direct PDF Link & Download if available */}
             {oa?.pdfUrl ? (
-              <a
-                href={oa.pdfUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs rounded-lg transition-colors shadow-2xs"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Open Access PDF</span>
-                <ExternalLink className="w-3 h-3 opacity-80" />
-              </a>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => triggerPdfDownload(reference, index)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs rounded-lg transition-colors shadow-2xs cursor-pointer"
+                  title="Download PDF directly to your device"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download PDF</span>
+                </button>
+                <a
+                  href={oa.pdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-medium text-xs rounded-lg border border-emerald-200 transition-colors"
+                  title="Open PDF in new browser tab"
+                >
+                  <span>View</span>
+                  <ExternalLink className="w-3 h-3 text-emerald-700" />
+                </a>
+              </div>
             ) : doi ? (
               <a
                 href={`https://doi.org/${doi}`}

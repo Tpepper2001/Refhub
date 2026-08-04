@@ -11,6 +11,7 @@ import { InstructionsModal } from './components/InstructionsModal';
 import { ResolvedReference, ReferenceStatus, Settings } from './types';
 import { parseRawReferences, ParsedItem } from './utils/parser';
 import { resolveSingleReference } from './services/resolver';
+import { triggerPdfDownload } from './services/exporter';
 import { Layers } from 'lucide-react';
 
 const SETTINGS_STORAGE_KEY = 'ref_index_settings_v1';
@@ -163,6 +164,19 @@ export default function App() {
           setReferences(prev =>
             prev.map(r => (r.id === item.id ? finalData : r))
           );
+
+          // If Open Access PDF exists, automatically download the PDF one after another!
+          if (finalData.oaInfo?.pdfUrl || finalData.status === 'oa_found') {
+            setProgress({
+              total: parsedItems.length,
+              current: i + 1,
+              currentText: `Downloading PDF #${i + 1} (${finalData.metadata?.title || item.rawText.slice(0, 30)})...`,
+              stage: 'unpaywall',
+            });
+            await triggerPdfDownload(finalData, i);
+            // Brief delay between automatic downloads so browser handles files smoothly
+            await new Promise(resolve => setTimeout(resolve, 400));
+          }
         }
 
         // Slight rate-limit delay between sequential requests

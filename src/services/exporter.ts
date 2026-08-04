@@ -120,6 +120,50 @@ export function buildNotDownloadedReport(references: ResolvedReference[]): strin
 }
 
 /**
+ * Automatically triggers a browser download for a single reference's PDF file.
+ */
+export async function triggerPdfDownload(ref: ResolvedReference, index: number): Promise<boolean> {
+  const pdfUrl = ref.oaInfo?.pdfUrl;
+  if (!pdfUrl) return false;
+
+  const meta = ref.metadata;
+  const firstAuthor = meta?.authors?.[0]?.family ? sanitizeFilename(meta.authors[0].family) : 'Article';
+  const year = meta?.year ? meta.year : '202x';
+  const cleanTitleStr = meta?.title ? sanitizeFilename(meta.title) : 'paper';
+  const fileName = `${String(index + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
+
+  try {
+    const arrayBuffer = await downloadPdfBuffer(pdfUrl);
+    if (arrayBuffer) {
+      const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+      return true;
+    } else {
+      // Fallback: direct browser navigation/download if buffer fetch failed
+      const a = document.createElement('a');
+      a.href = normalizePdfUrl(pdfUrl);
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return true;
+    }
+  } catch (err) {
+    console.error('Failed to auto-download PDF:', err);
+    return false;
+  }
+}
+
+/**
  * Normalizes PDF URLs for direct download (e.g. arXiv, PMC, bioRxiv).
  */
 export function normalizePdfUrl(url: string): string {
