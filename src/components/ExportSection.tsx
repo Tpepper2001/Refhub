@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Cloud, CheckCircle2, AlertCircle, FileArchive, Settings, FileText } from 'lucide-react';
 import { ResolvedReference, Settings as SettingsType } from '../types';
-import { generateZipBlob, generatePdfsOnlyZipBlob } from '../services/exporter';
+import { generateZipBlob, generatePdfsOnlyZipBlob, formatBytes, ZipProgressInfo } from '../services/exporter';
 
 interface ExportSectionProps {
   references: ResolvedReference[];
@@ -26,11 +26,7 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
   const [isUploadingDrive, setIsUploadingDrive] = useState(false);
   const [driveSuccessUrl, setDriveSuccessUrl] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [zipProgress, setZipProgress] = useState<{
-    current: number;
-    total: number;
-    currentTitle: string;
-  } | null>(null);
+  const [zipProgress, setZipProgress] = useState<ZipProgressInfo | null>(null);
 
   const selectedReferences = references.filter(r => r.selected);
   const oaCount = selectedReferences.filter(r => (r.status === 'oa_found' || Boolean(r.oaInfo?.pdfUrl)) && r.oaInfo?.pdfUrl).length;
@@ -46,15 +42,20 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
     }
 
     setIsExportingPdfsZip(true);
-    setZipProgress({ current: 0, total: oaRefs.length, currentTitle: 'Initializing PDF downloads...' });
+    setZipProgress({
+      current: 0,
+      total: oaRefs.length,
+      title: 'Connecting to PDF repositories...',
+      downloadedBytes: 0,
+      totalBytes: null,
+      status: 'fetching',
+    });
     setErrorMessage(null);
 
     try {
-      const blob = await generatePdfsOnlyZipBlob(selectedReferences, (current, total, title) => {
-        setZipProgress({ current, total, currentTitle: title });
+      const blob = await generatePdfsOnlyZipBlob(selectedReferences, (info) => {
+        setZipProgress(info);
       });
-
-      setZipProgress({ current: oaRefs.length, total: oaRefs.length, currentTitle: 'Compressing into ZIP file...' });
 
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -85,7 +86,14 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
 
     const oaRefs = selectedReferences.filter(r => (r.status === 'oa_found' || Boolean(r.oaInfo?.pdfUrl)) && r.oaInfo?.pdfUrl);
     if (includePdfs && oaRefs.length > 0) {
-      setZipProgress({ current: 0, total: oaRefs.length, currentTitle: 'Preparing bundle export...' });
+      setZipProgress({
+        current: 0,
+        total: oaRefs.length,
+        title: 'Preparing bundle export...',
+        downloadedBytes: 0,
+        totalBytes: null,
+        status: 'fetching',
+      });
     }
 
     try {
@@ -109,8 +117,8 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
       }
 
       if (!blob) {
-        blob = await generateZipBlob(selectedReferences, includePdfs, (current, total, title) => {
-          setZipProgress({ current, total, currentTitle: title });
+        blob = await generateZipBlob(selectedReferences, includePdfs, (info) => {
+          setZipProgress(info);
         });
       }
 
@@ -304,7 +312,7 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
 
       {/* Real-time PDF Download & Zipping Progress Bar */}
       {zipProgress && (
-        <div className="p-3.5 bg-emerald-950/90 border border-emerald-500/50 rounded-xl text-emerald-100 text-xs space-y-2 shadow-lg transition-all animate-fadeIn">
+        <div className="p-3.5 bg-emerald-950/90 border border-emerald-500/50 rounded-xl text-emerald-100 text-xs space-y-2.5 shadow-lg transition-all animate-fadeIn">
           <div className="flex items-center justify-between font-semibold gap-2">
             <span className="flex items-center gap-2 truncate">
               <span className="relative flex h-2.5 w-2.5 shrink-0">
@@ -312,11 +320,19 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
               </span>
               <span className="truncate font-medium text-emerald-100">
-                {zipProgress.current > 0 ? `Zipping PDF ${zipProgress.current} of ${zipProgress.total}: ${zipProgress.currentTitle}` : zipProgress.currentTitle}
+                {zipProgress.status === 'compressing'
+                  ? 'Compressing downloaded PDFs into ZIP archive...'
+                  : zipProgress.current > 0
+                  ? `[${zipProgress.current}/${zipProgress.total}] Downloading "${zipProgress.title}"`
+                  : zipProgress.title}
               </span>
             </span>
             <span className="font-mono text-xs font-bold text-emerald-300 shrink-0">
-              {zipProgress.total > 0 ? `${Math.round((zipProgress.current / zipProgress.total) * 100)}%` : '0%'}
+              {zipProgress.status === 'compressing'
+                ? '99%'
+                : zipProgress.total > 0
+                ? `${Math.round(((zipProgress.current - 1 + (zipProgress.totalBytes ? zipProgress.downloadedBytes / zipProgress.totalBytes : 0.5)) / zipProgress.total) * 100)}%`
+                : '0%'}
             </span>
           </div>
 
@@ -324,14 +340,37 @@ export const ExportSection: React.FC<ExportSectionProps> = ({
             <div
               className="bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-300 h-1.5 rounded-full transition-all duration-300 ease-out shadow-xs"
               style={{
-                width: zipProgress.total > 0 ? `${Math.min(100, Math.max(4, (zipProgress.current / zipProgress.total) * 100))}%` : '4%',
+                width:
+                  zipProgress.status === 'compressing'
+                    ? '98%'
+                    : zipProgress.total > 0
+                    ? `${Math.min(
+                        100,
+                        Math.max(
+                          4,
+                          Math.round(
+                            ((zipProgress.current - 1 + (zipProgress.totalBytes ? zipProgress.downloadedBytes / zipProgress.totalBytes : 0.5)) /
+                              zipProgress.total) *
+                              100
+                          )
+                        )
+                      )}%`
+                    : '4%',
               }}
             />
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-emerald-300/80 font-mono">
-            <span>Downloading PDFs sequentially one-by-one</span>
-            <span>{zipProgress.current} / {zipProgress.total} PDFs</span>
+            <span>
+              {zipProgress.downloadedBytes > 0
+                ? `Fetched ${formatBytes(zipProgress.downloadedBytes)}${
+                    zipProgress.totalBytes ? ` / ${formatBytes(zipProgress.totalBytes)}` : ''
+                  }`
+                : 'Downloading file buffer...'}
+            </span>
+            <span>
+              {zipProgress.current > 0 ? `PDF ${zipProgress.current} of ${zipProgress.total}` : ''}
+            </span>
           </div>
         </div>
       )}

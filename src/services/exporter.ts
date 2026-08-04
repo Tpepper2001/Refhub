@@ -191,16 +191,43 @@ export function normalizePdfUrl(url: string): string {
 }
 
 /**
- * Downloads a PDF and returns ArrayBuffer if valid (%PDF header), or null if failed.
+ * Formats byte counts into readable string representations (e.g., 1.5 MB).
  */
-export async function downloadPdfBuffer(pdfUrl: string): Promise<ArrayBuffer | null> {
+export function formatBytes(bytes: number, decimals = 1): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const k = 1024;
+  const dm = decimals < 0 ? 0 : decimals;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
+}
+
+export interface ZipProgressInfo {
+  current: number;
+  total: number;
+  title: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  status: 'fetching' | 'compressing' | 'completed' | 'failed';
+}
+
+export type ZipProgressCallback = (info: ZipProgressInfo) => void;
+
+/**
+ * Downloads a PDF and returns ArrayBuffer if valid (%PDF header), or null if failed.
+ * Supports streaming chunk progress reporting for real byte tracking.
+ */
+export async function downloadPdfBuffer(
+  pdfUrl: string,
+  onChunkProgress?: (downloadedBytes: number, totalBytes: number | null) => void
+): Promise<ArrayBuffer | null> {
   const url = normalizePdfUrl(pdfUrl);
   if (!url) return null;
 
   const tryFetch = async (targetUrl: string): Promise<ArrayBuffer | null> => {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
 
       const isBrowser = typeof window !== 'undefined';
       const headers: Record<string, string> = {
@@ -217,23 +244,58 @@ export async function downloadPdfBuffer(pdfUrl: string): Promise<ArrayBuffer | n
       });
       clearTimeout(timeoutId);
 
-      if (resp.ok) {
-        const ab = await resp.arrayBuffer();
-        const bytes = new Uint8Array(ab);
-        
-        // Search for %PDF magic bytes (0x25, 0x50, 0x44, 0x46) in first 2048 bytes
-        let isPdf = false;
-        const searchLen = Math.min(bytes.length, 2048);
-        for (let i = 0; i < searchLen - 4; i++) {
-          if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46) {
-            isPdf = true;
-            break;
+      if (!resp.ok) return null;
+
+      const contentLengthStr = resp.headers.get('content-length');
+      const totalBytes = contentLengthStr ? parseInt(contentLengthStr, 10) : null;
+
+      let ab: ArrayBuffer;
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let downloadedBytes = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            downloadedBytes += value.length;
+            if (onChunkProgress) {
+              onChunkProgress(downloadedBytes, totalBytes);
+            }
           }
         }
 
-        if (isPdf) {
-          return ab;
+        const concatenated = new Uint8Array(downloadedBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+          concatenated.set(chunk, offset);
+          offset += chunk.length;
         }
+        ab = concatenated.buffer;
+      } else {
+        ab = await resp.arrayBuffer();
+        if (onChunkProgress) {
+          onChunkProgress(ab.byteLength, totalBytes || ab.byteLength);
+        }
+      }
+
+      const bytes = new Uint8Array(ab);
+      if (bytes.length < 100) return null;
+
+      // Search for %PDF magic bytes (0x25, 0x50, 0x44, 0x46) in first 2048 bytes
+      let isPdf = false;
+      const searchLen = Math.min(bytes.length, 2048);
+      for (let i = 0; i < searchLen - 4; i++) {
+        if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46) {
+          isPdf = true;
+          break;
+        }
+      }
+
+      if (isPdf) {
+        return ab;
       }
     } catch (e) {
       // Ignore
@@ -321,7 +383,7 @@ export async function streamZipArchive(
 export async function generateZipBlob(
   references: ResolvedReference[],
   includePdfs: boolean = true,
-  onProgress?: (current: number, total: number, title: string) => void
+  onProgress?: ZipProgressCallback
 ): Promise<Blob> {
   const zip = new JSZip();
 
@@ -353,18 +415,69 @@ export async function generateZipBlob(
       const cleanTitleStr = meta?.title ? sanitizeFilename(meta.title) : 'paper';
       
       const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
+      const title = meta?.title || ref.rawText;
 
       if (onProgress) {
-        onProgress(i + 1, oaRefs.length, meta?.title || ref.rawText);
+        onProgress({
+          current: i + 1,
+          total: oaRefs.length,
+          title,
+          downloadedBytes: 0,
+          totalBytes: null,
+          status: 'fetching',
+        });
       }
 
-      const arrayBuffer = await downloadPdfBuffer(pdfUrl);
+      const arrayBuffer = await downloadPdfBuffer(pdfUrl, (downloadedBytes, totalBytes) => {
+        if (onProgress) {
+          onProgress({
+            current: i + 1,
+            total: oaRefs.length,
+            title,
+            downloadedBytes,
+            totalBytes,
+            status: 'fetching',
+          });
+        }
+      });
+
       if (arrayBuffer) {
         pdfFolder?.file(fileName, arrayBuffer);
+        if (onProgress) {
+          onProgress({
+            current: i + 1,
+            total: oaRefs.length,
+            title,
+            downloadedBytes: arrayBuffer.byteLength,
+            totalBytes: arrayBuffer.byteLength,
+            status: 'completed',
+          });
+        }
       } else {
         console.warn(`Client could not download valid PDF for: ${pdfUrl}`);
+        if (onProgress) {
+          onProgress({
+            current: i + 1,
+            total: oaRefs.length,
+            title,
+            downloadedBytes: 0,
+            totalBytes: null,
+            status: 'failed',
+          });
+        }
       }
     }
+  }
+
+  if (onProgress) {
+    onProgress({
+      current: references.length,
+      total: references.length,
+      title: 'Compressing files into ZIP archive...',
+      downloadedBytes: 0,
+      totalBytes: null,
+      status: 'compressing',
+    });
   }
 
   return await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
@@ -375,7 +488,7 @@ export async function generateZipBlob(
  */
 export async function generatePdfsOnlyZipBlob(
   references: ResolvedReference[],
-  onProgress?: (current: number, total: number, title: string) => void
+  onProgress?: ZipProgressCallback
 ): Promise<Blob> {
   const zip = new JSZip();
 
@@ -394,17 +507,68 @@ export async function generatePdfsOnlyZipBlob(
     const cleanTitleStr = meta?.title ? sanitizeFilename(meta.title) : 'paper';
     
     const fileName = `${String(i + 1).padStart(2, '0')}_${firstAuthor}_${year}_${cleanTitleStr}.pdf`;
+    const title = meta?.title || ref.rawText;
 
     if (onProgress) {
-      onProgress(i + 1, oaRefs.length, meta?.title || ref.rawText);
+      onProgress({
+        current: i + 1,
+        total: oaRefs.length,
+        title,
+        downloadedBytes: 0,
+        totalBytes: null,
+        status: 'fetching',
+      });
     }
 
-    const arrayBuffer = await downloadPdfBuffer(pdfUrl);
+    const arrayBuffer = await downloadPdfBuffer(pdfUrl, (downloadedBytes, totalBytes) => {
+      if (onProgress) {
+        onProgress({
+          current: i + 1,
+          total: oaRefs.length,
+          title,
+          downloadedBytes,
+          totalBytes,
+          status: 'fetching',
+        });
+      }
+    });
+
     if (arrayBuffer) {
       zip.file(fileName, arrayBuffer);
+      if (onProgress) {
+        onProgress({
+          current: i + 1,
+          total: oaRefs.length,
+          title,
+          downloadedBytes: arrayBuffer.byteLength,
+          totalBytes: arrayBuffer.byteLength,
+          status: 'completed',
+        });
+      }
     } else {
       console.warn(`Could not include PDF for ${fileName} (${pdfUrl})`);
+      if (onProgress) {
+        onProgress({
+          current: i + 1,
+          total: oaRefs.length,
+          title,
+          downloadedBytes: 0,
+          totalBytes: null,
+          status: 'failed',
+        });
+      }
     }
+  }
+
+  if (onProgress) {
+    onProgress({
+      current: oaRefs.length,
+      total: oaRefs.length,
+      title: 'Compressing downloaded PDFs into ZIP archive...',
+      downloadedBytes: 0,
+      totalBytes: null,
+      status: 'compressing',
+    });
   }
 
   return await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
